@@ -38,4 +38,4 @@ The analysis uses `tidyverse`, `ggpubr`, `sandwich`, `knitr`, and `scales` packa
 
 ## External Resources and Generative AI
 
-I used ChatGPT to help with making sure the citations were in the right format, and also used codex to install the dependencies for this project.
+I used ChatGPT to help with making sure the citations were in the right format, and also used codex to install the dependencies for this project. I also used Grammarly to help with proofreading the text of this paper.

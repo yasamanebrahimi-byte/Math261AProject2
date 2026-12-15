@@ -227,6 +227,8 @@ Previous research has examined air pollution and asthma in relation to neighborh
 
 The research question for this paper is: **Among California census tracts, does allowing the relationship between PM2.5 and asthma emergency department visit rates to vary with neighborhood poverty improve prediction for counties not used to fit the model?** The primary objective is prediction rather than statistical inference about the interaction coefficient. For methodology, I first fit a multiple linear regression with PM2.5, poverty, and ozone as predictors. Then I add an interaction between PM2.5 and poverty and compare the models using an F-test and leave-one-county-out cross-validation.
 
+The goal of this comparison was to determine whether accounting for the interaction between PM2.5 and poverty improves prediction at the census-tract level. I found that although the interaction slightly improved the model fit, it did not improve prediction, supporting the choice of the simpler model. The following sections describe the data, statistical methods, results, and limitations of the analysis.
+
 # Data {#sec-data}
 
 This data is from the July 2026 release of the California Office of Environmental Health Hazard Assessment’s (OEHHA) CalEnviroScreen 5.0 dataset [@oehha2026data; @oehha2026dictionary]. The dataset contains `r format(n_raw, big.mark = ",")` California census tracts based on 2020 census geography. A census tract is a geographic area used to summarize local population characteristics. Each row represents one tract, and I use the county variable to divide the data for cross-validation. I use the original indicator values rather than their percentiles or CalEnviroScreen scores.
@@ -404,6 +406,7 @@ In the future, this project could use more detailed asthma visit data from Calif
 For this project, I examined whether adding an interaction between PM2.5 and poverty improves prediction of asthma emergency department visit rates in California counties not used to fit the model. The additive model had a pooled RMSE of `r sprintf("%.4f", pooled_add)`, compared to `r sprintf("%.4f", pooled_int)` for the interaction model. Since the difference in RMSE was very small and the interaction did not improve prediction, I selected the simpler additive model. The county-clustered confidence interval also included zero, so there was not sufficient evidence to conclude that the PM2.5 slope changes with poverty.
 
 Among the three predictors, poverty showed the clearest positive association with asthma rates after accounting for the other predictors, although much of the variation remained unexplained. These results are descriptive and apply to the modeled asthma rates in this dataset, rather than showing that pollution or poverty causes changes in asthma visits.
+
 # References {-}
 
 ```{=latex}
