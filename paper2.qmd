@@ -163,7 +163,7 @@ counties_improved <- sum(county_cv$difference < 0)
 los_angeles_n <- county_cv$n[county_cv$county == "Los Angeles"]
 
 summary_table <- tibble(
-  Variable = c("Asthma visits per 10,000", "PM2.5 (micrograms/m3)",
+  Variable = c("Asthma visits per 10,000", "PM2.5 (micrograms/m\\textsuperscript{3})",
                "Poverty (percent)", "Ozone (parts per million)"),
   Mean = c(mean(analysis$asthma), mean(analysis$pm),
            mean(analysis$pov), mean(analysis$ozone)),
@@ -242,7 +242,7 @@ Missing values were the main cleaning issue. Of the `r format(n_raw, big.mark = 
 ```{r tbl-summary}
 #| tbl-cap: "Summary among complete tracts. Q1 and Q3 are the 25th and 75th percentiles. The asthma rate is age-adjusted and per 10,000 people."
 #| tbl-pos: H
-knitr::kable(summary_table, format = "latex", booktabs = TRUE)
+knitr::kable(summary_table, format = "latex", booktabs = TRUE, escape = FALSE)
 ```
 
 The summary statistics in @tbl-summary show the mean asthma rate was `r round(mean(analysis$asthma), 2)` per 10,000 people, compared to a median of `r round(median(analysis$asthma), 2)`, suggesting a right-skewed distribution. The average PM2.5 concentration was `r round(pm_mean, 2)` micrograms per cubic meter, and the average poverty level was `r round(pov_mean, 2)`%. These averages give each census tract equal weight regardless of population.
@@ -417,3 +417,7 @@ Among the three predictors, poverty showed the clearest positive association wit
 ```{=latex}
 \endgroup
 ```
+
+# LLM Usage Statement {-}
+
+I used ChatGPT to help with making sure the citations were in the right format, and also used codex to install the dependencies for this project. I also used Grammarly to help with proofreading the text of this paper.
