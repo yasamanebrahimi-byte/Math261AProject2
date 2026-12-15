@@ -1,0 +1,418 @@
+---
+title: "PM2.5, Neighborhood Poverty, and Asthma Emergency Visits Across California Counties"
+author: "Yasaman Ebrahimi"
+date: today
+date-format: long
+abstract: |
+  This paper examines whether the relationship between PM2.5 and asthma emergency department visit rates changes with neighborhood poverty to improve prediction for counties not used to fit the model. I used CalEnviroScreen 5.0 data for 9,033 census tracts across 58 California counties and compared two multiple linear regression models with log asthma rate as the response. Although the ordinary F-test was significant, the county-clustered confidence interval for the interaction included zero. The leave-one-county-out RMSE was 0.4324 for the additive model and 0.4327 for the interaction model. I selected the additive model because adding the interaction did not improve prediction.
+bibliography: references.bib
+link-citations: true
+format:
+  pdf:
+    keep-tex: false
+    documentclass: article
+    indent: true
+    include-in-header:
+      - text: |
+          \usepackage{indentfirst}
+          \usepackage{ragged2e}
+          \usepackage{float}
+          \setlength{\parindent}{1.5em}
+          \setlength{\RaggedRightParindent}{1.5em}
+          \RaggedRight
+number-sections: true
+execute:
+  echo: false
+  warning: false
+  message: false
+---
+
+```{r}
+#| include: false
+
+library(tidyverse)
+library(ggpubr)
+library(sandwich)
+
+options(scipen = 999)
+theme_set(theme_pubr())
+
+data_path <- "calenviroscreen50_070126.csv"
+if (!file.exists(data_path)) {
+  stop("Place calenviroscreen50_070126.csv in the same folder as paper2.qmd. See README.md for the download link.")
+}
+# The report's abstract describes this exact snapshot; fail if it changes.
+expected_md5 <- "1077e062a548bc1f81bc449cf6474208"
+if (unname(tools::md5sum(data_path)) != expected_md5) {
+  stop("The CSV differs from the snapshot used in this report; see README.md.")
+}
+
+ces_raw <- read_csv(
+  data_path,
+  col_types = cols(tract = col_character()),
+  show_col_types = FALSE
+)
+needed <- c("tract", "county", "asthma", "pm", "pov", "ozone")
+stopifnot(all(needed %in% names(ces_raw)))
+
+selected <- ces_raw |> select(all_of(needed))
+n_raw <- nrow(selected)
+missing_by_variable <- colSums(is.na(selected))
+n_missing_any <- sum(!complete.cases(selected))
+n_both_missing <- sum(is.na(selected$asthma) & is.na(selected$pov))
+n_nonpositive_complete <- sum(
+  complete.cases(selected) & selected$asthma <= 0, na.rm = TRUE
+)
+
+analysis <- selected |>
+  filter(if_all(everything(), ~ !is.na(.x)), asthma > 0) |>
+  mutate(
+    tract = str_pad(tract, width = 11, side = "left", pad = "0"),
+    log_asthma = log(asthma)
+  )
+stopifnot(
+  !anyDuplicated(analysis$tract),
+  all(is.finite(analysis$log_asthma)),
+  all(is.finite(analysis$pm)),
+  all(is.finite(analysis$pov)),
+  all(is.finite(analysis$ozone))
+)
+
+n_analysis <- nrow(analysis)
+counties <- sort(unique(analysis$county))
+n_counties <- length(counties)
+pm_mean <- mean(analysis$pm)
+pov_mean <- mean(analysis$pov)
+analysis <- analysis |>
+  mutate(P = pm - pm_mean, V = pov - pov_mean)
+
+# Both models use the same complete cases. Ozone stays in its original ppm units.
+additive <- lm(log_asthma ~ P + V + ozone, data = analysis)
+interaction <- lm(log_asthma ~ P * V + ozone, data = analysis)
+model_comparison <- anova(additive, interaction)
+f_stat <- model_comparison$F[2]
+f_p <- model_comparison$`Pr(>F)`[2]
+f_df1 <- model_comparison$Df[2]
+f_df2 <- model_comparison$Res.Df[2]
+
+# A cluster-robust sensitivity check allows arbitrary within-county dependence.
+# A t reference distribution with G - 1 degrees of freedom is approximate.
+cluster_df <- n_counties - 1
+cluster_vcov <- function(model) {
+  sandwich::vcovCL(model, cluster = analysis$county, type = "HC1")
+}
+tidy_cluster <- function(model) {
+  estimate <- coef(model)
+  se <- sqrt(diag(cluster_vcov(model)))
+  critical <- qt(0.975, df = cluster_df)
+  tibble(
+    term = names(estimate),
+    estimate = unname(estimate),
+    se = unname(se),
+    lower = unname(estimate - critical * se),
+    upper = unname(estimate + critical * se),
+    p = unname(2 * pt(abs(estimate / se), df = cluster_df, lower.tail = FALSE))
+  )
+}
+additive_coefs <- tidy_cluster(additive)
+interaction_coefs <- tidy_cluster(interaction)
+interaction_row <- interaction_coefs |> filter(term == "P:V")
+interaction_ols_se <- summary(interaction)$coefficients["P:V", "Std. Error"]
+
+# Hold out one complete county at a time. Calculate centering constants solely
+# from the training counties and use those same constants on the held-out rows.
+cv_predictions <- map_dfr(counties, function(held_out) {
+  train <- analysis |> filter(county != held_out)
+  test <- analysis |> filter(county == held_out)
+  train_pm <- mean(train$pm)
+  train_pov <- mean(train$pov)
+  train <- train |> mutate(P = pm - train_pm, V = pov - train_pov)
+  test <- test |> mutate(P = pm - train_pm, V = pov - train_pov)
+  model_a <- lm(log_asthma ~ P + V + ozone, data = train)
+  model_i <- lm(log_asthma ~ P * V + ozone, data = train)
+  test |>
+    transmute(
+      tract, county, observed = log_asthma,
+      additive = predict(model_a, newdata = test),
+      interaction = predict(model_i, newdata = test)
+    )
+})
+stopifnot(
+  nrow(cv_predictions) == n_analysis,
+  !anyDuplicated(cv_predictions$tract),
+  all(is.finite(cv_predictions$additive)),
+  all(is.finite(cv_predictions$interaction)),
+  setequal(cv_predictions$tract, analysis$tract)
+)
+rmse <- function(actual, predicted) sqrt(mean((actual - predicted)^2))
+pooled_add <- rmse(cv_predictions$observed, cv_predictions$additive)
+pooled_int <- rmse(cv_predictions$observed, cv_predictions$interaction)
+relative_rmse <- 100 * (pooled_int / pooled_add - 1)
+county_cv <- cv_predictions |>
+  group_by(county) |>
+  summarize(
+    n = n(),
+    additive = rmse(observed, additive),
+    interaction = rmse(observed, interaction),
+    .groups = "drop"
+  ) |>
+  mutate(difference = interaction - additive)
+mean_county_add <- mean(county_cv$additive)
+mean_county_int <- mean(county_cv$interaction)
+counties_improved <- sum(county_cv$difference < 0)
+los_angeles_n <- county_cv$n[county_cv$county == "Los Angeles"]
+
+summary_table <- tibble(
+  Variable = c("Asthma visits per 10,000", "PM2.5 (micrograms/m3)",
+               "Poverty (percent)", "Ozone (parts per million)"),
+  Mean = c(mean(analysis$asthma), mean(analysis$pm),
+           mean(analysis$pov), mean(analysis$ozone)),
+  Median = c(median(analysis$asthma), median(analysis$pm),
+             median(analysis$pov), median(analysis$ozone)),
+  `Q1` = c(quantile(analysis$asthma, .25),
+                         quantile(analysis$pm, .25),
+                         quantile(analysis$pov, .25),
+                         quantile(analysis$ozone, .25)),
+  `Q3` = c(quantile(analysis$asthma, .75),
+                         quantile(analysis$pm, .75),
+                         quantile(analysis$pov, .75),
+                         quantile(analysis$ozone, .75))
+) |>
+  mutate(across(-Variable, ~ if_else(Variable == "Ozone (parts per million)",
+                                    sprintf("%.4f", .x), sprintf("%.2f", .x))))
+
+format_p <- function(p) ifelse(p < .001, "<0.001", sprintf("%.3f", p))
+coef_table <- additive_coefs |>
+  mutate(
+    Term = recode(term, "(Intercept)" = "Intercept", "P" = "PM2.5, centered",
+                  "V" = "Poverty, centered", "ozone" = "Ozone"),
+    Estimate = sprintf("%.4f", estimate),
+    `Cluster SE` = sprintf("%.4f", se),
+    `95% CI` = sprintf("[%.4f, %.4f]", lower, upper),
+    `p-value` = format_p(p)
+  ) |>
+  select(Term, Estimate, `Cluster SE`, `95% CI`, `p-value`)
+
+cv_table <- tibble(
+  Model = c("Additive", "With interaction"),
+  `Tract RMSE` = sprintf("%.4f", c(pooled_add, pooled_int)),
+  `Mean county RMSE` = sprintf("%.4f", c(mean_county_add, mean_county_int)),
+  `In-sample R2` = sprintf("%.4f", c(summary(additive)$r.squared,
+                                             summary(interaction)$r.squared))
+)
+
+pm_add <- coef(additive)[["P"]]
+pov_add <- coef(additive)[["V"]]
+ozone_add <- coef(additive)[["ozone"]]
+pov_q <- quantile(analysis$pov, c(.25, .75))
+pm_slope_q1 <- coef(interaction)[["P"]] +
+  coef(interaction)[["P:V"]] * (pov_q[1] - pov_mean)
+pm_slope_q3 <- coef(interaction)[["P"]] +
+  coef(interaction)[["P:V"]] * (pov_q[2] - pov_mean)
+diagnostics <- analysis |>
+  mutate(fitted = fitted(additive), residual = residuals(additive))
+residual_spread <- diagnostics |>
+  mutate(fitted_quartile = ntile(fitted, 4)) |>
+  group_by(fitted_quartile) |>
+  summarize(sd = sd(residual), .groups = "drop")
+```
+
+**Project repository:** [github.com/yasamanebrahimi-byte/Math261AProject2](https://github.com/yasamanebrahimi-byte/Math261AProject2)
+
+# Introduction
+
+California communities differ in their levels of air pollution and socioeconomic conditions. Fine particulate matter (PM2.5) consists of small particles that can enter the lungs. Severe asthma symptoms can lead to emergency department visits, so it is useful to examine how PM2.5 and neighborhood poverty relate to these visits.
+
+Previous research has examined air pollution and asthma in relation to neighborhood poverty. @kravitz2018 studied early-life exposure to air pollution and later childhood asthma diagnoses in the United States. They found the estimated association differed across poverty groups. This supports including an interaction between PM2.5 and poverty, although my analysis focuses on emergency department visit rates at the census-tract level rather than individual asthma diagnoses.
+
+The research question for this paper is: **Among California census tracts, does allowing the relationship between PM2.5 and asthma emergency department visit rates to vary with neighborhood poverty improve prediction for counties not used to fit the model?** The primary objective is prediction rather than statistical inference about the interaction coefficient. For methodology, I first fit a multiple linear regression with PM2.5, poverty, and ozone as predictors. Then I add an interaction between PM2.5 and poverty and compare the models using an F-test and leave-one-county-out cross-validation.
+
+# Data {#sec-data}
+
+This data is from the July 2026 release of the California Office of Environmental Health Hazard Assessment’s (OEHHA) CalEnviroScreen 5.0 dataset [@oehha2026data; @oehha2026dictionary]. The dataset contains `r format(n_raw, big.mark = ",")` California census tracts based on 2020 census geography. A census tract is a geographic area used to summarize local population characteristics. Each row represents one tract, and I use the county variable to divide the data for cross-validation. I use the original indicator values rather than their percentiles or CalEnviroScreen scores.
+
+The response variable was the **age-adjusted asthma emergency department visit rate per 10,000 people**, based on visits from 2022–2023. OEHHA estimates asthma rates using ZIP-code data and local and statewide information. ZIP codes with fewer than 12 cases were excluded before estimates were allocated to census blocks and combined into population-weighted tract rates [@oehha2026technical]. The asthma rate is therefore an estimate for each tract rather than a direct measurement of visits in that tract.
+
+The main explanatory variables were **PM2.5 concentration** and **poverty**. PM2.5 is measured in micrograms per cubic meter using monitoring and satellite-based estimates from 2022–2024, excluding days affected by wildfire smoke. Poverty is the percentage of residents living below twice the federal poverty level, based on the 2020–2024 American Community Survey (ACS) [@oehha2026technical; @oehha2026poverty]. I also included ozone as another air pollution measure. Ozone is measured in parts per million (ppm) and represents the mean of the daily maximum eight-hour concentration from May through October of 2022–2024 [@oehha2026technical].
+
+I follow the poverty definition in the data dictionary and fact sheet [@oehha2026dictionary; @oehha2026poverty], although one section of the technical report refers to half the poverty level instead [@oehha2026technical, p. 39]. This inconsistency needs confirmation with OEHHA.
+
+Missing values were the main cleaning issue. Of the `r format(n_raw, big.mark = ",")` tracts, `r missing_by_variable[["asthma"]]` had missing asthma rates and `r missing_by_variable[["pov"]]` had missing poverty data, with `r n_both_missing` missing both. The other four variables had no missing values. I excluded `r n_missing_any` tracts with missing data and `r n_nonpositive_complete` additional tracts with complete data but nonpositive asthma rates. This left `r format(n_analysis, big.mark = ",")` tracts across `r n_counties` counties. The data dictionary explains missing values can be due to small populations, unavailable data, or unreliable estimates, including tracts with zero population [@oehha2026dictionary]. The specific reason for each missing value is unknown, so I did not estimate these values using additional assumptions.
+
+```{r tbl-summary}
+#| tbl-cap: "Summary among complete tracts. Q1 and Q3 are the 25th and 75th percentiles. The asthma rate is age-adjusted and per 10,000 people."
+#| tbl-pos: H
+knitr::kable(summary_table, format = "latex", booktabs = TRUE)
+```
+
+The summary statistics in @tbl-summary show the mean asthma rate was `r round(mean(analysis$asthma), 2)` per 10,000 people, compared to a median of `r round(median(analysis$asthma), 2)`, suggesting a right-skewed distribution. The average PM2.5 concentration was `r round(pm_mean, 2)` micrograms per cubic meter, and the average poverty level was `r round(pov_mean, 2)`%. These averages give each census tract equal weight regardless of population.
+
+```{r fig-eda}
+#| fig-cap: "Unadjusted relationships between each predictor and the log asthma rate. Each point is a tract, and each line is a separate univariate least-squares fit."
+#| fig-width: 7
+#| fig-height: 6
+#| fig-pos: H
+
+analysis |>
+  select(log_asthma, pm, pov, ozone) |>
+  pivot_longer(-log_asthma, names_to = "variable", values_to = "value") |>
+  mutate(variable = factor(variable, levels = c("pm", "pov", "ozone"),
+                           labels = c("PM2.5 (micrograms per cubic meter)",
+                                      "Poverty (percent)",
+                                      "Ozone (parts per million)"))) |>
+  ggplot(aes(x = value, y = log_asthma)) +
+  geom_point(alpha = 0.12, size = 0.5, color = "#315c73") +
+  geom_smooth(method = "lm", se = FALSE, color = "#a54b38", linewidth = 0.7) +
+  facet_wrap(~ variable, scales = "free_x", ncol = 1) +
+  labs(x = NULL, y = "Log asthma ED visit rate")
+```
+
+The scatterplots in @fig-eda show a positive relationship between each of the three predictors and the log asthma rate. The relationship appears strongest for poverty, although there is still much variation among the tracts. These plots compare each variable separately without accounting for other predictors.
+
+# Methods {#sec-methods}
+
+I used two related multiple linear regression models, using the additive model as a baseline.
+
+I used the natural log of the asthma rate as the response because the original rates are right-skewed. Let $Y_i = \log(\mathrm{asthma}_i)$ represent the log asthma rate for tract $i$. Let $P_i = \mathrm{pm}_i-\overline{\mathrm{pm}}$ represent centered PM2.5, $V_i = \mathrm{pov}_i-\overline{\mathrm{pov}}$ represent centered poverty, and $O_i$ represent ozone in ppm. The additive model is the interaction model below with $\beta_3=0$:
+
+$$
+Y_i = \beta_0+\beta_1P_i+\beta_2V_i+\beta_3P_iV_i+\beta_4O_i+\varepsilon_i.
+$$
+
+Here, $\beta_1$ is the PM2.5 slope at average poverty, and $\beta_2$ is the poverty slope at average PM2.5. I centered these variables to make the coefficients easier to interpret without changing fitted values. The intercept corresponds to average PM2.5 and poverty with ozone equal to zero, which is outside the observed range. The slope for PM2.5 is $\beta_1+\beta_3V_i$. The coefficient $\beta_3$ represents how much the PM2.5 slope for log asthma rate changes for a one-percentage-point increase in poverty, holding ozone fixed. A negative interaction coefficient means that the fitted PM2.5 slope decreases as poverty increases. Since the response is on a log scale, I exponentiate the coefficients to interpret changes in the conditional geometric mean asthma rate rather than the arithmetic mean.
+
+I first used an ANOVA F-test to see whether adding the interaction term significantly improves model fit. I used a significance level of $\alpha=0.05$ with the following hypotheses:
+
+$$
+H_0:\beta_3=0 \qquad \text{versus} \qquad H_A:\beta_3\ne0.
+$$
+
+The null hypothesis is that the PM2.5 slope does not change with poverty. The exact F-test assumes a correct linear mean and independent, normal errors with constant variance. Independent errors are required for the validity of the ordinary F-test and conventional standard errors, but are not required to fit the OLS model or generate predictions. Dependence can, however, affect the reliability of cross-validation as an estimate of generalization performance, especially when training and held-out tracts remain correlated.
+
+Tracts within a county may have correlated errors because they share environmental conditions, healthcare infrastructure, and local policies. I therefore used county-clustered HC1 standard errors as a sensitivity analysis allowing unequal variance and within-county correlation. Neighboring tracts in different counties may also be correlated, so county clustering is not a definitive correction for dependence. Following @sandwich2020, the clustered covariance estimator used by `sandwich::vcovCL()` with `type = "HC1"` and its default cluster adjustment is
+
+$$
+\widehat{\operatorname{Var}}_{\mathrm{CL,HC1}}(\widehat{\boldsymbol\beta})
+= \frac{G}{G-1}\frac{n-1}{n-k}(X^\top X)^{-1}
+\left(\sum_{g=1}^{G} X_g^\top\widehat{\boldsymbol\varepsilon}_g
+\widehat{\boldsymbol\varepsilon}_g^\top X_g\right)(X^\top X)^{-1}.
+$$
+
+Here, $n$ is the number of analyzed tracts, $G$ is the number of counties, and $k$ is the number of fitted coefficients, including the intercept. The matrix $X$ contains all model predictors and an intercept column; $X_g$ contains its rows for county $g$. The vector $\widehat{\boldsymbol\beta}$ contains the OLS coefficient estimates, and $\widehat{\boldsymbol\varepsilon}_g = Y_g-X_g\widehat{\boldsymbol\beta}$ is the vector of OLS residuals for that county, with $Y_g$ its observed log asthma rates. The factors $G/(G-1)$ and $(n-1)/(n-k)$ are the cluster and HC1 finite-sample adjustments. Clustered standard errors are the square roots of the covariance matrix's diagonal entries. I calculated approximate confidence intervals and p-values using a $t$ distribution with $G-1$ degrees of freedom [@sandwich2004; @sandwich2020]. This approach assumes independence between counties. Since this data is not a random sample, I treat these tests as model-based checks rather than inference from a random sample of tracts.
+
+Since the main research question concerns prediction, I also used leave-one-county-out cross-validation. For each county, I fit both models using data from all other counties and predicted log asthma rates for the left-out county. I calculated means for centering PM2.5 and poverty using only training data in each fold. I repeated this process for all `r n_counties` counties and calculated the pooled root mean squared error (RMSE) for both models:
+
+$$
+\operatorname{RMSE}=\sqrt{\frac{1}{n}\sum_{i=1}^{n}(Y_i-\widehat Y_i^{(-c_i)})^2},
+$$
+
+where $\widehat Y_i^{(-c_i)}$ is the predicted log asthma rate for tract $i$ from the model fit without its county, and $n$ is the number of held-out tract predictions. A smaller RMSE means the model makes more accurate predictions on the log scale by squared error. Since larger counties contribute more to the pooled RMSE, I also calculated the average of individual county RMSEs so each county has equal weight.
+
+Finally, I used a residual plot and a normal Q-Q plot to check whether linear regression assumptions are reasonable for the selected model. I completed the analysis in R using `lm()`, `tidyverse`, `ggpubr`, and `sandwich` [@rcore; @tidyverse; @ggpubr; @sandwich2004; @sandwich2020].
+
+# Results {#sec-results}
+
+## Comparing the Models
+
+Cross-validation RMSE is the primary model selection criterion because the research question concerns prediction. The F-test and county-clustered standard errors provide supplementary information about the interaction.
+
+The ordinary F-test gave F(`r f_df1`, `r f_df2`) = `r round(f_stat, 2)` with a p-value below 0.001. This rejects the null hypothesis at the 0.05 significance level under the usual regression assumptions. The estimated interaction coefficient was `r sprintf("%.6f", interaction_row$estimate)`. The ordinary standard error was `r sprintf("%.6f", interaction_ols_se)`, compared to a county-clustered standard error of `r sprintf("%.6f", interaction_row$se)`. After accounting for correlation within counties, the approximate 95% confidence interval ranged from `r sprintf("%.6f", interaction_row$lower)` to `r sprintf("%.6f", interaction_row$upper)`, with a p-value of `r sprintf("%.3f", interaction_row$p)`. Since this interval includes zero, the evidence for the interaction is weaker when using clustered standard errors.
+
+To interpret the interaction coefficient, I compared the fitted PM2.5 slopes at the 25th and 75th poverty percentiles. For tracts at the 25th percentile (`r round(pov_q[1], 1)`%), an increase of one microgram per cubic meter in PM2.5 is associated with an estimated `r sprintf("%.1f", 100 * (exp(pm_slope_q1) - 1))`% higher geometric mean asthma rate. At the 75th percentile (`r round(pov_q[2], 1)`%), the estimated difference is `r sprintf("%.1f", 100 * (exp(pm_slope_q3) - 1))`%, holding ozone fixed in both comparisons. The fitted slope is smaller at higher poverty levels, although the clustered confidence interval shows the difference between slopes is uncertain.
+
+```{r tbl-cv}
+#| tbl-cap: "Model fit and leave-one-county-out prediction. The first RMSE weights tracts equally; the second averages the 58 county RMSEs equally. All errors are on the log-rate scale."
+#| tbl-pos: H
+knitr::kable(cv_table, format = "latex", booktabs = TRUE)
+```
+
+The cross-validation results in @tbl-cv show the pooled RMSE was `r sprintf("%.4f", pooled_add)` for the additive model and `r sprintf("%.4f", pooled_int)` for the interaction model. Adding the interaction increased the RMSE by about `r sprintf("%.2f", relative_rmse)`%, although it slightly increased the in-sample $R^2$. When each county is weighted equally, the average RMSE was `r sprintf("%.4f", mean_county_add)` for the additive model, compared to `r sprintf("%.4f", mean_county_int)` for the interaction model.
+
+```{r fig-county-cv}
+#| fig-cap: "Change in held-out county RMSE when the interaction is added. Each point is one county; values below zero favor the interaction. The horizontal axis uses a logarithmic scale."
+#| fig-width: 7
+#| fig-height: 4.2
+#| fig-pos: H
+
+ggplot(county_cv, aes(x = n, y = difference)) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray35") +
+  geom_point(color = "#315c73", alpha = 0.8, size = 2) +
+  scale_x_log10(breaks = c(1, 10, 100, 1000), labels = c("1", "10", "100", "1,000")) +
+  labs(x = "Number of analyzed tracts in county",
+       y = "Interaction RMSE - additive RMSE")
+```
+
+@fig-county-cv shows the difference between RMSE values for each county. The interaction model had a smaller RMSE in `r counties_improved` of the `r n_counties` counties. Some counties had only one tract in the analysis, making their RMSEs less stable, while Los Angeles County alone had `r format(los_angeles_n, big.mark = ",")` tracts (`r scales::percent(los_angeles_n / n_analysis, accuracy = .1)` of the sample). I selected the additive model because the interaction did not improve prediction by either RMSE calculation method.
+
+## Final Additive Model
+
+```{r tbl-coefficients}
+#| tbl-cap: "Final additive model for log asthma rates. Standard errors and 95% confidence intervals are county-clustered, using 57 degrees of freedom."
+#| tbl-pos: H
+knitr::kable(coef_table, format = "latex", booktabs = TRUE)
+```
+
+The estimated final model is
+
+$$
+\widehat Y_i = `r sprintf("%.4f", coef(additive)[["(Intercept)"]])`
++ `r sprintf("%.4f", pm_add)` P_i
++ `r sprintf("%.4f", pov_add)` V_i
++ `r sprintf("%.4f", ozone_add)` O_i.
+$$
+
+The PM2.5 coefficient in @tbl-coefficients shows that an increase of one microgram per cubic meter is associated with an estimated `r sprintf("%.1f", 100 * (exp(pm_add) - 1))`% higher conditional geometric mean asthma rate, holding poverty and ozone fixed. A ten-percentage-point increase in poverty is associated with an estimated `r sprintf("%.1f", 100 * (exp(10 * pov_add) - 1))`% higher rate. An increase of 0.01 ppm in ozone is associated with an estimated `r sprintf("%.1f", 100 * (exp(.01 * ozone_add) - 1))`% higher rate, holding the other predictors fixed. The county-clustered confidence intervals for PM2.5 and ozone both include zero on the log scale.
+
+The additive model had an $R^2$ of `r sprintf("%.3f", summary(additive)$r.squared)`, meaning about `r scales::percent(summary(additive)$r.squared, accuracy = .1)` of the observed variation in log asthma rates is explained by the three predictors. Much variation in asthma rates remains unexplained by this model.
+
+```{r fig-diagnostics}
+#| fig-cap: "Diagnostics for the final additive model: residuals versus fitted log rates and a normal Q-Q plot. The smooth curve helps show departures from a zero conditional mean."
+#| fig-width: 8
+#| fig-height: 4
+#| fig-pos: H
+
+p_resid <- ggplot(diagnostics, aes(x = fitted, y = residual)) +
+  geom_hline(yintercept = 0, linetype = "dashed", color = "gray40") +
+  geom_point(alpha = 0.15, size = 0.6, color = "#315c73") +
+  geom_smooth(method = "loess", se = FALSE, color = "#a54b38", linewidth = .7) +
+  labs(x = "Fitted log asthma rate", y = "Residual", title = "Residuals versus fitted")
+p_qq <- ggplot(diagnostics, aes(sample = residual)) +
+  stat_qq(alpha = 0.16, size = 0.6, color = "#315c73") +
+  stat_qq_line(color = "#a54b38", linewidth = .7) +
+  labs(x = "Normal theoretical quantile", y = "Residual quantile", title = "Normal Q-Q plot")
+ggpubr::ggarrange(p_resid, p_qq, ncol = 2)
+```
+
+The residual plot in @fig-diagnostics shows much variation around zero and a downward curve at the highest fitted values. The standard deviations of residuals across the four fitted-value quartiles ranged from `r sprintf("%.3f", min(residual_spread$sd))` to `r sprintf("%.3f", max(residual_spread$sd))`, so the spread does not change substantially between groups. The Q-Q plot shows some departures from the reference line in the tails. These plots suggest the linearity and normality assumptions are not fully met and do not show whether residuals from nearby tracts are independent.
+
+# Discussion {#sec-discussion}
+
+The difference between the F-test and cross-validation results shows that improving model fit does not necessarily improve predictions. The evidence for the interaction also weakened in the county-clustered sensitivity analysis. Correlation across county boundaries would limit the validity of the clustered confidence intervals and p-values. Final model selection depends on cross-validation RMSE, not statistical significance. Since the RMSE values were very close, I would not conclude the additive model will always make better predictions, only that adding the interaction was not useful for this dataset.
+
+The interaction estimate was negative, although its uncertainty makes it difficult to conclude that the PM2.5 slope differs by poverty level. The results are not directly comparable to those of @kravitz2018 because my analysis uses estimated rates for census tracts rather than individual asthma diagnoses.
+
+## Limitations and Future Improvements
+
+The main limitation of this analysis is how asthma rates are estimated. Since OEHHA uses ZIP-code data and spatial modeling, tracts in different counties may share some information. Leaving a county out of the regression does not remove this dependence from the original estimates. The cross-validation therefore evaluates prediction of the CalEnviroScreen indicator rather than independently collected hospital visit data. The clustered standard errors also assume counties are independent; dependence across county boundaries limits the validity of the clustered confidence intervals and p-values. County clustering is therefore only a sensitivity analysis, and final model selection does not depend on statistical significance.
+
+Another limitation is that tracts with missing data were excluded and may differ from those with available data. Each tract was given equal weight regardless of population. The predictors and response are estimates from different, overlapping time periods. The model does not account for factors such as housing conditions, access to hospitals, other pollutants, or individual exposures. The confidence intervals do not account for uncertainty in the indicator estimates or model selection. Since the same cross-validation was used to compare and select models, the reported RMSE is not a separate evaluation of the selected model.
+
+In the future, this project could use more detailed asthma visit data from California’s health data agency, air pollution monitoring data from the California Air Resources Board, and ACS estimates to compare the results, if the data are available at comparable geographic levels. A spatial model could help account for similarities among nearby tracts. It would also be useful to examine nonlinear relationships, include additional predictors, and evaluate the selected model using data from a different time period or an independent validation set.
+
+## Conclusion
+
+For this project, I examined whether adding an interaction between PM2.5 and poverty improves prediction of asthma emergency department visit rates in California. The additive model had a pooled RMSE of `r sprintf("%.4f", pooled_add)`, compared to `r sprintf("%.4f", pooled_int)` for the interaction model. I therefore selected the additive model as the final model. These results are descriptive and apply to the modeled asthma rates in this dataset, rather than showing that pollution or poverty causes changes in asthma visits.
+
+# References {-}
+
+```{=latex}
+\begingroup
+\interlinepenalty=10000
+```
+
+::: {#refs}
+:::
+
+```{=latex}
+\endgroup
+```

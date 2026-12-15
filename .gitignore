@@ -1,0 +1,8 @@
+data/
+/calenviroscreen50_070126.csv
+paper2_files/
+paper2_cache/
+*.log
+*.tex
+*.Rhistory
+*.pdf
