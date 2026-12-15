@@ -383,7 +383,7 @@ p_qq <- ggplot(diagnostics, aes(sample = residual)) +
 ggpubr::ggarrange(p_resid, p_qq, ncol = 2)
 ```
 
-The residual plot in @fig-diagnostics shows much variation around zero and a downward curve at the highest fitted values. The standard deviations of residuals across the four fitted-value quartiles ranged from `r sprintf("%.3f", min(residual_spread$sd))` to `r sprintf("%.3f", max(residual_spread$sd))`, so the spread does not change substantially between groups. The Q-Q plot shows some departures from the reference line in the tails. These plots suggest the linearity and normality assumptions are not fully met and do not show whether residuals from nearby tracts are independent.
+The residual plot in @fig-diagnostics shows much variation around zero and a downward curve at the highest fitted values. The downward curvature suggests that the model tends to overpredict log asthma rates at higher fitted values. The standard deviations of residuals across the four fitted-value quartiles ranged from `r sprintf("%.3f", min(residual_spread$sd))` to `r sprintf("%.3f", max(residual_spread$sd))`, so the spread does not change substantially between groups. The Q-Q plot shows some departures from the reference line in the tails. These plots suggest the linearity and normality assumptions are not fully met and do not show whether residuals from nearby tracts are independent.
 
 # Discussion {#sec-discussion}
 
@@ -401,8 +401,9 @@ In the future, this project could use more detailed asthma visit data from Calif
 
 ## Conclusion
 
-For this project, I examined whether adding an interaction between PM2.5 and poverty improves prediction of asthma emergency department visit rates in California. The additive model had a pooled RMSE of `r sprintf("%.4f", pooled_add)`, compared to `r sprintf("%.4f", pooled_int)` for the interaction model. I therefore selected the additive model as the final model. These results are descriptive and apply to the modeled asthma rates in this dataset, rather than showing that pollution or poverty causes changes in asthma visits.
+For this project, I examined whether adding an interaction between PM2.5 and poverty improves prediction of asthma emergency department visit rates in California counties not used to fit the model. The additive model had a pooled RMSE of `r sprintf("%.4f", pooled_add)`, compared to `r sprintf("%.4f", pooled_int)` for the interaction model. Since the difference in RMSE was very small and the interaction did not improve prediction, I selected the simpler additive model. The county-clustered confidence interval also included zero, so there was not sufficient evidence to conclude that the PM2.5 slope changes with poverty.
 
+Among the three predictors, poverty showed the clearest positive association with asthma rates after accounting for the other predictors, although much of the variation remained unexplained. These results are descriptive and apply to the modeled asthma rates in this dataset, rather than showing that pollution or poverty causes changes in asthma visits.
 # References {-}
 
 ```{=latex}
